@@ -1,0 +1,56 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to BuildingLink",
+        "description": "Enter your BuildingLink resident credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate BuildingLink",
+        "description": "Your BuildingLink session for {username} expired or credentials were rejected. Enter your current credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure BuildingLink",
+        "description": "Update your BuildingLink credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to BuildingLink. Check network connectivity or try again later.",
+      "invalid_auth": "Invalid username or password.",
+      "unknown": "Unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This BuildingLink account is already configured.",
+      "reauth_successful": "Reauthentication succeeded.",
+      "reconfigure_successful": "Reconfiguration succeeded.",
+      "wrong_account": "The credentials belong to a different BuildingLink account."
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "BuildingLink authentication failed. Reauthenticate the integration to refresh your credentials."
+    },
+    "update_failed": {
+      "message": "Error fetching BuildingLink packages: {error}"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "packages": {
+        "name": "Packages"
+      }
+    }
+  }
+}

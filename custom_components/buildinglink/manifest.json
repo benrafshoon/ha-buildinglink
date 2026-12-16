@@ -1,0 +1,13 @@
+{
+  "domain": "buildinglink",
+  "name": "BuildingLink",
+  "codeowners": ["@benrafshoon"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/benrafshoon/ha-buildinglink",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/benrafshoon/ha-buildinglink/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

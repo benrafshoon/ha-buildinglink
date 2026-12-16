@@ -1,0 +1,43 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: Ruff check
+        run: uvx ruff check custom_components tests
+      - name: Mypy check
+        run: uvx --with aiohttp --with voluptuous mypy custom_components/buildinglink
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: API unit tests
+        run: uvx --with aiohttp python -m unittest tests/test_api.py -v
+      - name: Integration tests
+        env:
+          HA_CONFIG_ROOT: .
+        run: uvx --python 3.14 --with homeassistant python -m unittest tests/test_integration.py -v
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@main
+        with:
+          category: integration

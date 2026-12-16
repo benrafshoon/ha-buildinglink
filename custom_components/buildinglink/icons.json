@@ -1,0 +1,13 @@
+{
+  "entity": {
+    "sensor": {
+      "packages": {
+        "default": "mdi:package-variant",
+        "range": {
+          "0": "mdi:package-variant",
+          "1": "mdi:package-variant-closed"
+        }
+      }
+    }
+  }
+}
