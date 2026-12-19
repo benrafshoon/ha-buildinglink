@@ -87,5 +87,5 @@ actions:
 ## Known Limitations
 
 - BuildingLink's resident API only exposes currently open deliveries; historical/closed deliveries return `403` on resident accounts. Home Assistant records package count history going forward.
-- Package arrival FCM push notifications have been verified end-to-end; whether BuildingLink also sends an FCM push notification when a package is picked up (closed) has not been verified yet, so the 5-minute poll remains active to detect pickups.
+- BuildingLink sends FCM push notifications for incoming deliveries, but does not send a push notification when a package is picked up (closed); pickups are detected by the 5-minute poll.
 - Currently targets BuildingLink's US regional hosts (`eventlog-us1.buildinglink.com`, `properties-us1.buildinglink.com`, `pushnotifications-us1.buildinglink.com`).
