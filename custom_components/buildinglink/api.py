@@ -690,6 +690,8 @@ class BuildingLinkClient:
             },
             parse_json=True,
         )
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug("BuildingLink EventLog payload: %s", json.dumps(payload))
         return parse_packages_payload(payload)
 
     async def async_validate(self) -> dict[str, str]:
