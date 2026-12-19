@@ -1,6 +1,6 @@
 [project]
 name = "ha-buildinglink"
-version = "1.0.0"
+version = "1.1.0"
 requires-python = ">=3.13"
 
 [tool.ruff]
@@ -40,7 +40,3 @@ warn_unreachable = true
 ignore_missing_imports = true
 disallow_subclassing_any = false
 disallow_untyped_decorators = false
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-asyncio_mode = "auto"

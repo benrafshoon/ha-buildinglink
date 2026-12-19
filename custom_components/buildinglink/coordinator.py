@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -17,6 +18,9 @@ from .api import (
     PackageItem,
 )
 from .const import DOMAIN, SCAN_INTERVAL
+
+if TYPE_CHECKING:
+    from .push import BuildingLinkPushListener
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,11 +47,12 @@ class BuildingLinkCoordinator(DataUpdateCoordinator[list[PackageItem]]):
             always_update=False,
         )
         self.client = client
+        self.push_listener: BuildingLinkPushListener | None = None
 
     async def _async_update_data(self) -> list[PackageItem]:
         """Fetch current open packages from BuildingLink."""
         try:
-            return await self.client.async_get_packages()
+            packages = await self.client.async_get_packages()
         except BuildingLinkAuthError as err:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN,
@@ -66,3 +71,7 @@ class BuildingLinkCoordinator(DataUpdateCoordinator[list[PackageItem]]):
                 translation_key="update_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+
+        if self.push_listener is not None:
+            await self.push_listener.async_ensure_running()
+        return packages

@@ -4,6 +4,8 @@ Observed architecture, authentication flows, and resident API surface for Buildi
 
 BuildingLink does not publish a public self-serve resident API; all endpoints and client keys below are undocumented internal interfaces subject to change without notice.
 
+For Android app Firebase Cloud Messaging (FCM) configuration, push-token registration, and notification-preference endpoints, see [BUILDINGLINK_PUSH_API.md](BUILDINGLINK_PUSH_API.md). For sanitized examples of observed live API responses, see [API_RESPONSES.md](API_RESPONSES.md).
+
 ---
 
 ## 1. High-Level Architecture
@@ -101,7 +103,7 @@ From BuildingLink's generated `EventLogResidentV2` TypeScript client (bundled in
 - **`/event-log/integrations/resident-all`:**
   - Query parameters used by iOS app: `$expand=Location,Type,Authorizations&$filter=IsOpen eq true and Type/IsShownOnTenantHomePage eq true&device-id=<uuid>` (`Authorizations` can be omitted if unused).
   - Returns `{"lastRecordVersion": <str|null>, "entities": [...]}`.
-  - Per-entity fields: `id`, `counter`, `openComment`, `openUtc`, nested `eventType` (`id`, `abbreviatedDescription`, `eventBackgroundColor`, `eventFontColor`, `iconUrl`), nested `location` (`name` / `description`), and optional `authorizations`.
+  - Per-entity fields: `id`, `legacyId`, `counter`, `openComment`, `openUtc`, nested `eventType` (`id`, `legacyId`, `groupId`, `iconBlobId`, `iconUrl`, `isActive`, `abbreviatedDescription`, `eventBackgroundColor`, `eventFontColor`, `isOnCloseAuthorizationEnabled`), nested `eventLocation` (`id`, `description`, `isActive`), and `pickupAuthorization`.
 - **`/event-log/resident`:**
   - Called by the web SPA with no OData parameters (`eventTypeGroupId` optional).
   - Returns a bare JSON array with flat fields (`id`, `eventTypeName`, `openComment`, `openUtc`); no expanded `location` object, `counter`, or `eventType` metadata.

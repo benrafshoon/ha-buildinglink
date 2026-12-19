@@ -44,7 +44,7 @@ api = _load_module("buildinglink.api", PKG_DIR / "api.py")
 REALISTIC_LOGIN_HTML = """<!DOCTYPE html>
 <html><body>
 <form id="form1" class="login-form" action="" method="post">
-  <input type="hidden" id="ReturnUrl" name="ReturnUrl" value="/connect/authorize/callback?client_id=ios-resident-app&amp;state=abc" />
+  <input type="hidden" id="ReturnUrl" name="ReturnUrl" value="/connect/authorize/callback?client_id=android-resident-app&amp;state=abc" />
   <input type="text" id="UserName" name="Username" value="">
   <input type="password" id="Password" name="Password">
   <input type="checkbox" id="RememberLogin" name="RememberLogin" value="true">
@@ -74,7 +74,6 @@ class FakeResponse:
     ) -> None:
         self.status = status
         self._body = body if body is not None else (json.dumps(json_data) if json_data is not None else "")
-        self._json = json_data
         self.headers = headers or {}
         self._delay = delay
 
@@ -82,13 +81,6 @@ class FakeResponse:
         if self._delay:
             await asyncio.sleep(self._delay)
         return self._body
-
-    async def json(self, content_type=None):
-        if self._delay:
-            await asyncio.sleep(self._delay)
-        if self._json is not None:
-            return self._json
-        return json.loads(self._body)
 
     def raise_for_status(self) -> None:
         if self.status >= 400:
@@ -125,6 +117,10 @@ class FakeSession:
         self.calls.append(("POST", url, kwargs))
         return self._responses.pop(0)
 
+    def patch(self, url: str, **kwargs):
+        self.calls.append(("PATCH", url, kwargs))
+        return self._responses.pop(0)
+
     async def __aenter__(self):
         return self
 
@@ -142,7 +138,7 @@ class TestParsers(unittest.TestCase):
         self.assertEqual(hidden["__RequestVerificationToken"], "csrf-tok-123")
         self.assertEqual(
             hidden["ReturnUrl"],
-            "/connect/authorize/callback?client_id=ios-resident-app&state=abc",
+            "/connect/authorize/callback?client_id=android-resident-app&state=abc",
         )
 
     def test_parse_login_form_rejects_external_action(self) -> None:
@@ -157,35 +153,53 @@ class TestParsers(unittest.TestCase):
                 {
                     "id": "evt-1",
                     "counter": 101,
-                    "openComment": "Shelf B, 1Z999AA10123456784",
+                    "openComment": "1Z999AA10123456784",
                     "openUtc": "2026-12-15T18:00:00Z",
                     "eventType": {"id": "1", "abbreviatedDescription": "UPS"},
-                    "location": {"name": "Mailroom Shelf B"},
+                    "eventLocation": {"id": "loc-1", "description": "Mailroom Shelf B", "isActive": True},
                 }
             ],
         }
         items = api.parse_packages_payload(payload)
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].id, "evt-1")
-        self.assertEqual(items[0].carrier, "UPS")
-        self.assertEqual(items[0].location, "Mailroom Shelf B")
-        self.assertEqual(items[0].tracking, "1Z999AA10123456784")
-        self.assertEqual(items[0].received_utc, "2026-12-15T18:00:00Z")
-        self.assertEqual(items[0].counter, 101)
+        self.assertEqual(
+            items[0].to_dict(),
+            {
+                "carrier": "UPS",
+                "location": "Mailroom Shelf B",
+                "comment": "1Z999AA10123456784",
+                "received": "2026-12-15T18:00:00Z",
+            },
+        )
 
     def test_parse_packages_unexpected_shape_returns_empty(self) -> None:
         self.assertEqual(api.parse_packages_payload([]), [])
         self.assertEqual(api.parse_packages_payload({}), [])
 
-    def test_decode_jwt_claims(self) -> None:
-        jwt = _make_jwt({"sub_uuid": "uuid-1234", "property_id": "1234"})
-        decoded = api._decode_jwt_claims(jwt)
-        self.assertEqual(decoded["sub_uuid"], "uuid-1234")
-        self.assertEqual(decoded["property_id"], "1234")
-
 
 class TestClientAsync(unittest.IsolatedAsyncioTestCase):
     """Async tests for PKCE auth, state checks, lock serialization, metadata, and errors."""
+
+    def _make_client(
+        self,
+        api_session: FakeSession,
+        username: str = "u",
+        password: str = "p",
+        *,
+        auth_session: FakeSession | None = None,
+        **kwargs,
+    ):
+        @asynccontextmanager
+        async def _factory():
+            yield auth_session if auth_session is not None else FakeSession([])
+
+        return api.BuildingLinkClient(
+            api_session,
+            username,
+            password,
+            auth_session_factory=_factory,
+            **kwargs,
+        )
 
     async def test_pkce_login_validates_state_and_fetches_packages(self) -> None:
         auth_session = FakeSession(
@@ -266,7 +280,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(api_url.endswith(const.EVENTLOG_PACKAGES_PATH))
         self.assertEqual(api_kwargs["params"]["$expand"], "Location,Type")
         self.assertEqual(api_kwargs["headers"]["Authorization"], "Bearer AT-1")
-        self.assertEqual(api_kwargs["headers"]["X-API-Key"], const.EVENTLOG_API_KEY)
+        self.assertEqual(api_kwargs["headers"]["X-API-Key"], const.API_KEY)
 
     async def test_oauth_state_mismatch_raises_auth_error(self) -> None:
         auth_session = FakeSession(
@@ -278,14 +292,8 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
-        @asynccontextmanager
-        async def _factory():
-            yield auth_session
-
         with patch.object(api.secrets, "token_hex", return_value="expected"):
-            client = api.BuildingLinkClient(
-                FakeSession([]), "u", "p", auth_session_factory=_factory
-            )
+            client = self._make_client(FakeSession([]), auth_session=auth_session)
             with self.assertRaises(api.BuildingLinkAuthError):
                 await client.async_get_packages()
 
@@ -303,7 +311,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 ),
             ]
         )
-        client = api.BuildingLinkClient(api_session, "u", "p", refresh_token="RT-OLD")
+        client = self._make_client(api_session, refresh_token="RT-OLD")
         t1, t2 = await asyncio.gather(
             client.async_get_access_token(),
             client.async_get_access_token(),
@@ -319,7 +327,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 FakeResponse(status=200, body="<html><title>Server Error</title></html>"),
             ]
         )
-        client = api.BuildingLinkClient(api_session, "u", "p")
+        client = self._make_client(api_session)
         client._access_token = "AT"
         client._token_deadline = 1e12
 
@@ -344,7 +352,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 )
             ]
         )
-        client = api.BuildingLinkClient(api_session, "u", "p")
+        client = self._make_client(api_session)
         client._access_token = jwt
         client._token_deadline = 1e12
 
@@ -352,11 +360,8 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["account_id"], "acct-uuid-999")
         self.assertEqual(metadata["property_name"], "Example Towers")
         _, url, kwargs = api_session.calls[0]
-        self.assertIn(const.AUTHORIZED_PROPERTIES_PATH, url)
-        self.assertEqual(
-            kwargs["headers"]["Ocp-Apim-Subscription-Key"],
-            const.APIM_SUBSCRIPTION_KEY,
-        )
+        self.assertEqual(url, f"{const.PROPERTIES_HOST}{const.AUTHORIZED_PROPERTIES_PATH}")
+        self.assertEqual(kwargs["headers"]["X-API-Key"], const.API_KEY)
 
     async def test_bad_credentials_raise_auth_error(self) -> None:
         auth_session = FakeSession(
@@ -366,12 +371,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 FakeResponse(status=200, body=REALISTIC_LOGIN_HTML),
             ]
         )
-
-        @asynccontextmanager
-        async def _factory():
-            yield auth_session
-
-        client = api.BuildingLinkClient(FakeSession([]), "u", "wrong", auth_session_factory=_factory)
+        client = self._make_client(FakeSession([]), "u", "wrong", auth_session=auth_session)
         with self.assertRaises(api.BuildingLinkAuthError):
             await client.async_get_packages()
 
@@ -379,18 +379,13 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
         auth_session = FakeSession(
             [FakeResponse(status=200, body="<html><title>Just a moment...</title></html>")]
         )
-
-        @asynccontextmanager
-        async def _factory():
-            yield auth_session
-
-        client = api.BuildingLinkClient(FakeSession([]), "u", "p", auth_session_factory=_factory)
+        client = self._make_client(FakeSession([]), auth_session=auth_session)
         with self.assertRaises(api.BuildingLinkConnectionError):
             await client.async_get_packages()
 
     async def test_404_raises_connection_error(self) -> None:
         api_session = FakeSession([FakeResponse(status=404)])
-        client = api.BuildingLinkClient(api_session, "u", "p")
+        client = self._make_client(api_session)
         client._access_token = "AT"
         client._token_deadline = 1e12
 
@@ -408,7 +403,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 FakeResponse(status=200, json_data={"entities": []}),
             ]
         )
-        client = api.BuildingLinkClient(api_session, "u", "p", refresh_token="RT-1")
+        client = self._make_client(api_session, refresh_token="RT-1")
         client._access_token = "EXPIRED"
         client._token_deadline = 1e12
 
@@ -426,7 +421,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 ),
             ]
         )
-        client = api.BuildingLinkClient(api_session, "u", "p", refresh_token="RT-1")
+        client = self._make_client(api_session, refresh_token="RT-1")
         client._access_token = "EXPIRED"
         client._token_deadline = 1e12
 
@@ -444,7 +439,7 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
                 FakeResponse(status=429, headers={"Retry-After": "42"}),
             ]
         )
-        client = api.BuildingLinkClient(api_session, "u", "p")
+        client = self._make_client(api_session)
         client._access_token = "AT"
         client._token_deadline = 1e12
 
@@ -458,6 +453,62 @@ class TestClientAsync(unittest.IsolatedAsyncioTestCase):
         assert parsed_future is not None
         self.assertGreater(parsed_future, 1.0)
         self.assertIsNone(api._parse_retry_after("not-a-date"))
+
+    async def test_register_push_device_patch_success(self) -> None:
+        api_session = FakeSession([FakeResponse(status=204)])
+        client = self._make_client(api_session, device_id="dev-123")
+        client._access_token = "AT"
+        client._token_deadline = 1e12
+
+        await client.async_register_push_device("fcm-tok-1", active=True)
+
+        self.assertEqual(len(api_session.calls), 1)
+        method, url, kwargs = api_session.calls[0]
+        self.assertEqual(method, "PATCH")
+        self.assertEqual(url, f"{const.PUSH_HOST}{const.PUSH_DEVICE_REGISTRATION_PATH}")
+        self.assertEqual(kwargs["params"]["deviceId"], "dev-123")
+        self.assertEqual(kwargs["params"]["applicationId"], str(const.PUSH_APPLICATION_ID))
+        self.assertEqual(kwargs["json"], {"pnsHandle": "fcm-tok-1", "isActive": True})
+        self.assertEqual(kwargs["headers"]["X-API-Key"], const.API_KEY)
+
+    async def test_register_push_device_404_creates_via_post(self) -> None:
+        api_session = FakeSession(
+            [
+                FakeResponse(status=404, body='{"title":"Invalid Key","status":404}'),
+                FakeResponse(status=201, json_data={"isActive": True, "pnsHandle": "fcm-tok-2"}),
+            ]
+        )
+        client = self._make_client(api_session, device_id="dev-456")
+        client._access_token = "AT"
+        client._token_deadline = 1e12
+
+        await client.async_register_push_device("fcm-tok-2", active=True)
+
+        self.assertEqual(len(api_session.calls), 2)
+        self.assertEqual(api_session.calls[0][0], "PATCH")
+        method, url, kwargs = api_session.calls[1]
+        self.assertEqual(method, "POST")
+        self.assertEqual(url, f"{const.PUSH_HOST}{const.PUSH_DEVICE_REGISTRATION_PATH}")
+        self.assertEqual(
+            kwargs["json"],
+            {
+                "deviceId": "dev-456",
+                "applicationId": const.PUSH_APPLICATION_ID,
+                "pnsHandle": "fcm-tok-2",
+                "isActive": True,
+            },
+        )
+
+    async def test_register_push_device_deactivate_404_is_noop(self) -> None:
+        api_session = FakeSession([FakeResponse(status=404)])
+        client = self._make_client(api_session, device_id="dev-789")
+        client._access_token = "AT"
+        client._token_deadline = 1e12
+
+        await client.async_register_push_device("fcm-tok-3", active=False)
+
+        self.assertEqual(len(api_session.calls), 1)
+        self.assertEqual(api_session.calls[0][0], "PATCH")
 
 
 if __name__ == "__main__":

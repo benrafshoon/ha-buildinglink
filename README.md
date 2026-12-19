@@ -4,18 +4,18 @@ Custom Home Assistant integration for tracking waiting packages from BuildingLin
 
 ## How It Works
 
-- Authenticates against BuildingLink's central OAuth2/OIDC service (`auth.buildinglink.com`) using Authorization Code + PKCE (`ios-resident-app`), validates OAuth `state`, and persists the OAuth2 `refresh_token` in the config entry.
+- Authenticates against BuildingLink's central OAuth2/OIDC service (`auth.buildinglink.com`) using Authorization Code + PKCE (`android-resident-app`), validates OAuth `state`, and persists the OAuth2 `refresh_token` in the config entry.
 - Serializes token refreshes with an `asyncio.Lock` and renews tokens via `POST /connect/token` rather than re-submitting the HTML login form.
 - Uses Home Assistant's non-blocking SSL context via `async_create_clientsession` with an isolated cookie jar for interactive logins.
-- Polls open packages every **5 minutes** from `eventlog-us1.buildinglink.com/event-log/integrations/resident-all` and fetches property metadata from `api.buildinglink.com/Properties/AuthenticatedUser/v1/property/authorized-properties`.
-- Zero external Python package requirements (`requirements: []`); uses Python stdlib `html.parser` and Home Assistant's built-in `aiohttp`.
+- Registers a device-specific Firebase Cloud Messaging (FCM) push listener (`firebase-messaging`) with `pushnotifications-us1.buildinglink.com/device-registration` to trigger immediate package refreshes when BuildingLink sends a push notification.
+- Keeps a **5-minute** polling interval against `eventlog-us1.buildinglink.com/event-log/integrations/resident-all` (catching package pickups and serving as fallback if push is unavailable) and fetches property metadata from `properties-us1.buildinglink.com/property/authorized-properties`.
 
-For full API notes, see [docs/BUILDINGLINK_API.md](docs/BUILDINGLINK_API.md).
+For full API notes, see [docs/BUILDINGLINK_API.md](docs/BUILDINGLINK_API.md) and [docs/BUILDINGLINK_PUSH_API.md](docs/BUILDINGLINK_PUSH_API.md).
 
 ## Entities
 
-- **Sensor (`sensor.<property>_packages`)**: Count of open packages (`state_class: measurement`, unit `packages`, range-based icons via `icons.json`).
-  - Attributes: `packages` (live list of `{id, carrier, location, tracking, comment, received, counter}`, excluded from recorder via `_unrecorded_attributes`) and `latest_package` (recorded).
+- **Sensor (`sensor.<property>_packages`)**: Count of open packages (`state_class: measurement`, range-based icons via `icons.json`).
+  - Attributes: `packages` (live list of `{carrier, location, comment, received}`, excluded from recorder via `_unrecorded_attributes`).
 
 ## Installation
 
@@ -61,7 +61,8 @@ actions:
     data:
       title: "Package arrived"
       message: >-
-        {% set pkg = state_attr('sensor.buildinglink_packages', 'latest_package') or {} %}
+        {% set pkgs = state_attr('sensor.buildinglink_packages', 'packages') or [] %}
+        {% set pkg = pkgs[-1] if pkgs else {} %}
         {{ pkg.carrier | default('Package') }} at {{ pkg.location | default('mailroom') }}
         ({{ states('sensor.buildinglink_packages') }} waiting).
 ```
@@ -70,11 +71,12 @@ actions:
 
 - **Expired credentials:** Home Assistant prompts for reauthentication automatically when BuildingLink rejects stored credentials or refresh tokens.
 - **Rate limiting / Cloudflare:** HTTP `429` responses back off using the server's `Retry-After` header; transient Cloudflare interstitials mark entities unavailable until the next successful poll.
-- **Debug logging:** Enable debug logs in `configuration.yaml`:
+- **Debug logging:** Enable integration and FCM logs in `configuration.yaml`:
   ```yaml
   logger:
     logs:
       custom_components.buildinglink: debug
+      firebase_messaging: info
   ```
 
 ## Removal
@@ -84,5 +86,6 @@ actions:
 
 ## Known Limitations
 
-- BuildingLink's resident API only exposes currently open deliveries; historical/closed deliveries return `403` on resident accounts. Home Assistant records package count and `latest_package` history going forward.
-- Currently targets BuildingLink's US EventLog host (`eventlog-us1.buildinglink.com`).
+- BuildingLink's resident API only exposes currently open deliveries; historical/closed deliveries return `403` on resident accounts. Home Assistant records package count history going forward.
+- Package arrival FCM push notifications have been verified end-to-end; whether BuildingLink also sends an FCM push notification when a package is picked up (closed) has not been verified yet, so the 5-minute poll remains active to detect pickups.
+- Currently targets BuildingLink's US regional hosts (`eventlog-us1.buildinglink.com`, `properties-us1.buildinglink.com`, `pushnotifications-us1.buildinglink.com`).

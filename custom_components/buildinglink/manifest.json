@@ -6,8 +6,8 @@
   "dependencies": [],
   "documentation": "https://github.com/benrafshoon/ha-buildinglink",
   "integration_type": "service",
-  "iot_class": "cloud_polling",
+  "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/benrafshoon/ha-buildinglink/issues",
-  "requirements": [],
-  "version": "1.0.0"
+  "requirements": ["firebase-messaging>=0.4.5"],
+  "version": "1.1.0"
 }

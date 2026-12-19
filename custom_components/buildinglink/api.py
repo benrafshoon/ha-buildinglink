@@ -31,16 +31,18 @@ import uuid
 import aiohttp
 
 from .const import (
-    API_HOST,
-    APIM_SUBSCRIPTION_KEY,
+    API_KEY,
     AUTH_HOST,
     AUTHORIZE_URL,
     AUTHORIZED_PROPERTIES_PATH,
     CLIENT_ID,
-    EVENTLOG_API_KEY,
     EVENTLOG_HOST,
     EVENTLOG_PACKAGES_PATH,
     MAX_REDIRECT_HOPS,
+    PROPERTIES_HOST,
+    PUSH_APPLICATION_ID,
+    PUSH_DEVICE_REGISTRATION_PATH,
+    PUSH_HOST,
     REDIRECT_URI,
     REQUEST_TIMEOUT_SECONDS,
     SCOPE,
@@ -86,24 +88,18 @@ class BuildingLinkRateLimitError(BuildingLinkConnectionError):
 class PackageItem:
     """Normalized representation of a waiting BuildingLink package."""
 
-    id: str
     carrier: str | None = None
     location: str | None = None
-    tracking: str | None = None
     comment: str | None = None
     received_utc: str | None = None
-    counter: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dict omitting empty fields."""
         data: dict[str, Any] = {
-            "id": self.id,
             "carrier": self.carrier,
             "location": self.location,
-            "tracking": self.tracking,
             "comment": self.comment,
             "received": self.received_utc,
-            "counter": self.counter,
         }
         return {k: v for k, v in data.items() if v not in (None, "")}
 
@@ -119,17 +115,16 @@ class _LoginFormParser(HTMLParser):
         self.hidden_inputs: dict[str, str] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag_lower = tag.lower()
-        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        attr_map = {k: (v or "") for k, v in attrs}
 
-        if tag_lower == "form" and not self.form_found:
+        if tag == "form" and not self.form_found:
             self._in_form = True
             self.form_found = True
             self.action = attr_map.get("action", "")
             return
 
         if (
-            tag_lower == "input"
+            tag == "input"
             and self._in_form
             and attr_map.get("type", "").lower() == "hidden"
             and (name := attr_map.get("name", ""))
@@ -137,7 +132,7 @@ class _LoginFormParser(HTMLParser):
             self.hidden_inputs[name] = attr_map.get("value", "")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "form" and self._in_form:
+        if tag == "form" and self._in_form:
             self._in_form = False
 
 
@@ -239,36 +234,11 @@ async def _async_read_json(resp: aiohttp.ClientResponse, context: str) -> Any:
         ) from err
 
 
-def _split_comment(comment: str) -> tuple[str | None, str | None]:
-    """Heuristically split free-text comment (e.g. 'Shelf , TBA123') into (location, tracking)."""
-    if not comment:
-        return None, None
-    location: str | None = None
-    tracking: str | None = None
-    for part in (segment.strip() for segment in comment.split(",")):
-        if not part:
-            continue
-        compact = part.replace(" ", "")
-        if " " not in part and len(compact) >= 8 and any(ch.isdigit() for ch in compact):
-            tracking = part
-        elif location is None:
-            location = part
-    return location, tracking
-
-
 def _extract_str(value: Any) -> str | None:
     """Return a non-empty stripped string or None."""
     if isinstance(value, str):
         stripped = value.strip()
         return stripped or None
-    return None
-
-
-def _first_str(mapping: dict[str, Any], *keys: str) -> str | None:
-    """Return the first non-empty string value for the given keys."""
-    for key in keys:
-        if val := _extract_str(mapping.get(key)):
-            return val
     return None
 
 
@@ -279,40 +249,30 @@ def parse_packages_payload(payload: Any) -> list[PackageItem]:
         return []
 
     packages: list[PackageItem] = []
-    for idx, record in enumerate(payload["entities"]):
+    for record in payload["entities"]:
         if not isinstance(record, dict):
             continue
 
         event_type = record.get("eventType")
         carrier = (
-            _first_str(event_type, "abbreviatedDescription", "description", "name")
+            _extract_str(event_type.get("abbreviatedDescription"))
             if isinstance(event_type, dict)
             else None
         )
 
-        comment = _extract_str(record.get("openComment"))
-
-        loc_obj = record.get("location")
+        event_location = record.get("eventLocation")
         location = (
-            _first_str(loc_obj, "name", "description", "abbreviatedDescription")
-            if isinstance(loc_obj, dict)
-            else _extract_str(loc_obj)
+            _extract_str(event_location.get("description"))
+            if isinstance(event_location, dict)
+            else None
         )
-        parsed_location, tracking = _split_comment(comment or "")
-        location = location or parsed_location
-
-        raw_id = record.get("id") or f"pkg-{idx}"
-        raw_counter = record.get("counter")
 
         packages.append(
             PackageItem(
-                id=str(raw_id),
                 carrier=carrier,
                 location=location,
-                tracking=tracking,
-                comment=comment,
+                comment=_extract_str(record.get("openComment")),
                 received_utc=_extract_str(record.get("openUtc")),
-                counter=raw_counter if isinstance(raw_counter, int) else None,
             )
         )
 
@@ -333,8 +293,7 @@ class BuildingLinkClient:
         on_refresh_token: Callable[[str], None] | None = None,
         auth_session_factory: Callable[
             [], AbstractAsyncContextManager[aiohttp.ClientSession]
-        ]
-        | None = None,
+        ],
     ) -> None:
         self._session = session
         self._username = username
@@ -348,23 +307,14 @@ class BuildingLinkClient:
         self._token_lock = asyncio.Lock()
 
     @property
+    def device_id(self) -> str:
+        """Return the persistent client device UUID."""
+        return self._device_id
+
+    @property
     def refresh_token(self) -> str | None:
         """Return the latest OAuth2 refresh token."""
         return self._refresh_token
-
-    @property
-    def is_token_valid(self) -> bool:
-        """Return True if a non-expired access token is cached."""
-        return self._access_token is not None and time.monotonic() < self._token_deadline
-
-    def _create_auth_session(self) -> AbstractAsyncContextManager[aiohttp.ClientSession]:
-        """Create an isolated session with its own cookie jar for interactive login."""
-        if self._auth_session_factory is not None:
-            return self._auth_session_factory()
-        return aiohttp.ClientSession(
-            timeout=_REQUEST_TIMEOUT,
-            cookie_jar=aiohttp.CookieJar(),
-        )
 
     def _store_tokens(self, payload: Any) -> str:
         """Cache tokens from an OAuth2 token response and notify callback if rotated."""
@@ -395,8 +345,8 @@ class BuildingLinkClient:
     def _valid_cached_token(self, stale_token: str | None) -> str | None:
         """Return cached access token if non-expired and distinct from stale_token."""
         if (
-            self.is_token_valid
-            and self._access_token is not None
+            self._access_token is not None
+            and time.monotonic() < self._token_deadline
             and self._access_token != stale_token
         ):
             return self._access_token
@@ -494,7 +444,7 @@ class BuildingLinkClient:
         headers = {"User-Agent": USER_AGENT}
 
         try:
-            async with self._create_auth_session() as auth_session:
+            async with self._auth_session_factory() as auth_session:
                 code = await self._async_authorize(
                     auth_session, f"{AUTHORIZE_URL}?{query}", headers, expected_state
                 )
@@ -579,105 +529,167 @@ class BuildingLinkClient:
         token = await self.async_get_access_token()
 
         claims = _decode_jwt_claims(token)
-        if account_id := _first_str(claims, "sub_uuid", "sub"):
+        if account_id := (
+            _extract_str(claims.get("sub_uuid")) or _extract_str(claims.get("sub"))
+        ):
             metadata["account_id"] = account_id
         active_property_id = _extract_str(claims.get("property_id"))
 
         try:
-            async with self._session.get(
-                f"{API_HOST}{AUTHORIZED_PROPERTIES_PATH}",
+            _, data = await self._async_api_request(
+                "GET",
+                f"{PROPERTIES_HOST}{AUTHORIZED_PROPERTIES_PATH}",
+                context="Properties API",
                 params={"TypeNodeFilter": "/5/", "device-id": self._device_id},
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Ocp-Apim-Subscription-Key": APIM_SUBSCRIPTION_KEY,
-                    "Accept": "application/json",
-                    "User-Agent": USER_AGENT,
-                    "X-Correlation-Id": str(uuid.uuid4()),
-                },
-                timeout=_REQUEST_TIMEOUT,
-            ) as resp:
-                if resp.status == 200:
-                    data = await _async_read_json(resp, "authorized properties")
-                    if isinstance(data, dict):
-                        props = (data.get("authorizedProperties") or {}).get("data")
-                        if isinstance(props, list):
-                            dict_props = [p for p in props if isinstance(p, dict)]
-                            matched = next(
-                                (
-                                    p
-                                    for p in dict_props
-                                    if active_property_id
-                                    and str(p.get("legacyId", "")) == active_property_id
-                                ),
-                                dict_props[0] if dict_props else None,
-                            )
-                            if matched and (prop_name := _extract_str(matched.get("name"))):
-                                metadata["property_name"] = prop_name
+                parse_json=True,
+            )
+            if isinstance(data, dict):
+                props = (data.get("authorizedProperties") or {}).get("data")
+                if isinstance(props, list):
+                    dict_props = [p for p in props if isinstance(p, dict)]
+                    matched = next(
+                        (
+                            p
+                            for p in dict_props
+                            if active_property_id
+                            and str(p.get("legacyId", "")) == active_property_id
+                        ),
+                        dict_props[0] if dict_props else None,
+                    )
+                    if matched and (prop_name := _extract_str(matched.get("name"))):
+                        metadata["property_name"] = prop_name
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Optional authorized-properties fetch failed: %s", err)
 
         return metadata
 
-    def _eventlog_headers(self, access_token: str) -> dict[str, str]:
-        """Build headers required by BuildingLink's EventLog API."""
+    def _api_headers(self, access_token: str) -> dict[str, str]:
+        """Build headers required by BuildingLink's regional AWS APIs."""
         return {
             "Authorization": f"Bearer {access_token}",
-            "X-API-Key": EVENTLOG_API_KEY,
+            "X-API-Key": API_KEY,
             "Accept": "application/json",
             "User-Agent": USER_AGENT,
             "X-Correlation-Id": str(uuid.uuid4()),
         }
 
-    async def _async_fetch_eventlog(
+    async def _async_api_request(
         self,
-        path: str,
+        method: str,
+        url: str,
+        *,
+        context: str,
         params: dict[str, str] | None = None,
-    ) -> Any:
-        """Execute an authenticated GET to EventLog, retrying once on 401."""
-        url = f"{EVENTLOG_HOST}{path}"
+        json_body: dict[str, Any] | None = None,
+        parse_json: bool = False,
+        allow_statuses: tuple[int, ...] = (),
+    ) -> tuple[int, Any]:
+        """Execute an authenticated request against a regional BuildingLink API, retrying once on 401."""
         token = await self.async_get_access_token()
+        request_fn = getattr(self._session, method.lower())
+        kwargs: dict[str, Any] = {"params": params, "timeout": _REQUEST_TIMEOUT}
+        if json_body is not None:
+            kwargs["json"] = json_body
 
         try:
             for attempt in range(2):
-                async with self._session.get(
-                    url,
-                    headers=self._eventlog_headers(token),
-                    params=params,
-                    timeout=_REQUEST_TIMEOUT,
+                async with request_fn(
+                    url, headers=self._api_headers(token), **kwargs
                 ) as resp:
                     if resp.status == 401 and attempt == 0:
                         token = await self.async_get_access_token(stale_token=token)
                         continue
+                    if resp.status in allow_statuses:
+                        return resp.status, None
                     if resp.status == 429:
                         raise BuildingLinkRateLimitError(
-                            "EventLog API rate limited",
+                            f"{context} rate limited",
                             retry_after=_parse_retry_after(resp.headers.get("Retry-After")),
                         )
                     if resp.status in (401, 403):
-                        raise BuildingLinkAuthError(
-                            f"EventLog API unauthorized ({resp.status})"
-                        )
+                        raise BuildingLinkAuthError(f"{context} unauthorized ({resp.status})")
                     resp.raise_for_status()
-                    return await _async_read_json(resp, "EventLog fetch")
+                    payload = await _async_read_json(resp, context) if parse_json else None
+                    return resp.status, payload
         except (BuildingLinkAuthError, BuildingLinkConnectionError):
             raise
         except aiohttp.ClientResponseError as err:
             raise BuildingLinkConnectionError(
-                f"EventLog API error ({err.status}): {err.message}"
+                f"{context} error ({err.status}): {err.message}"
             ) from err
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise BuildingLinkConnectionError(
-                f"Network error fetching BuildingLink packages: {err}"
-            ) from err
+            raise BuildingLinkConnectionError(f"Network error during {context}: {err}") from err
+
+        raise BuildingLinkAuthError(f"{context} unauthorized (401)")
+
+    async def async_register_push_device(
+        self, fcm_token: str, *, active: bool = True
+    ) -> None:
+        """Register, update, or deactivate this device's FCM push token with BuildingLink."""
+        url = f"{PUSH_HOST}{PUSH_DEVICE_REGISTRATION_PATH}"
+        status, _ = await self._async_api_request(
+            "PATCH",
+            url,
+            context="Push registration API",
+            params={
+                "deviceId": self._device_id,
+                "applicationId": str(PUSH_APPLICATION_ID),
+                "device-id": self._device_id,
+            },
+            json_body={"pnsHandle": fcm_token, "isActive": active},
+            allow_statuses=(404,),
+        )
+        if status != 404:
+            _LOGGER.debug(
+                "Updated BuildingLink push device registration (device_id=%s, active=%s, status=%s)",
+                self._device_id,
+                active,
+                status,
+            )
+            return
+
+        if not active:
+            _LOGGER.debug(
+                "Push device registration not found on deactivate (device_id=%s)",
+                self._device_id,
+            )
+            return
+
+        _LOGGER.debug(
+            "Creating new BuildingLink push device registration (device_id=%s)",
+            self._device_id,
+        )
+        post_status, _ = await self._async_api_request(
+            "POST",
+            url,
+            context="Push registration API",
+            params={"device-id": self._device_id},
+            json_body={
+                "deviceId": self._device_id,
+                "applicationId": PUSH_APPLICATION_ID,
+                "pnsHandle": fcm_token,
+                "isActive": True,
+            },
+        )
+        _LOGGER.debug(
+            "Created BuildingLink push device registration (device_id=%s, status=%s)",
+            self._device_id,
+            post_status,
+        )
 
     async def async_get_packages(self) -> list[PackageItem]:
         """Fetch all open packages/deliveries for the resident's unit."""
-        params = {
-            "$expand": "Location,Type",
-            "$filter": "IsOpen eq true and Type/IsShownOnTenantHomePage eq true",
-            "device-id": self._device_id,
-        }
-        payload = await self._async_fetch_eventlog(EVENTLOG_PACKAGES_PATH, params=params)
+        _, payload = await self._async_api_request(
+            "GET",
+            f"{EVENTLOG_HOST}{EVENTLOG_PACKAGES_PATH}",
+            context="EventLog API",
+            params={
+                "$expand": "Location,Type",
+                "$filter": "IsOpen eq true and Type/IsShownOnTenantHomePage eq true",
+                "device-id": self._device_id,
+            },
+            parse_json=True,
+        )
         return parse_packages_payload(payload)
 
     async def async_validate(self) -> dict[str, str]:

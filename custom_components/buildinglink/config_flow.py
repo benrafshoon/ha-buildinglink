@@ -22,7 +22,6 @@ from . import async_auth_session
 from .api import BuildingLinkAuthError, BuildingLinkClient, BuildingLinkError
 from .const import (
     CONF_DEVICE_ID,
-    CONF_PROPERTY_NAME,
     CONF_REFRESH_TOKEN,
     DOMAIN,
 )
@@ -54,7 +53,6 @@ def _build_entry_data(
     username: str,
     password: str,
     device_id: str,
-    metadata: dict[str, str],
     refresh_token: str | None,
 ) -> dict[str, Any]:
     """Assemble config entry data/update dictionary from validated credentials."""
@@ -65,8 +63,6 @@ def _build_entry_data(
     }
     if refresh_token:
         data[CONF_REFRESH_TOKEN] = refresh_token
-    if prop := metadata.get("property_name"):
-        data[CONF_PROPERTY_NAME] = prop
     return data
 
 
@@ -74,23 +70,6 @@ class BuildingLinkConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-ar
     """Handle config, reauth, and reconfigure flows for BuildingLink."""
 
     VERSION = 1
-
-    async def _async_validate_credentials(
-        self,
-        username: str,
-        password: str,
-        device_id: str,
-    ) -> tuple[dict[str, str], str | None]:
-        """Validate credentials against BuildingLink and return (metadata, refresh_token)."""
-        client = BuildingLinkClient(
-            async_get_clientsession(self.hass),
-            username,
-            password,
-            device_id=device_id,
-            auth_session_factory=lambda: async_auth_session(self.hass),
-        )
-        metadata = await client.async_validate()
-        return metadata, client.refresh_token
 
     async def _async_try_validate(
         self,
@@ -101,9 +80,14 @@ class BuildingLinkConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-ar
     ) -> tuple[dict[str, str] | None, str | None, dict[str, str]]:
         """Validate credentials and map exceptions to config flow error keys."""
         try:
-            metadata, refresh_token = await self._async_validate_credentials(
-                username, password, device_id
+            client = BuildingLinkClient(
+                async_get_clientsession(self.hass),
+                username,
+                password,
+                device_id=device_id,
+                auth_session_factory=lambda: async_auth_session(self.hass),
             )
+            metadata = await client.async_validate()
         except BuildingLinkAuthError:
             return None, None, {"base": "invalid_auth"}
         except BuildingLinkError:
@@ -111,17 +95,7 @@ class BuildingLinkConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-ar
         except Exception:
             _LOGGER.exception("Unexpected error during BuildingLink %s", log_context)
             return None, None, {"base": "unknown"}
-        return metadata, refresh_token, {}
-
-    async def _async_verify_unique_id_match(
-        self,
-        username: str,
-        metadata: dict[str, str],
-    ) -> None:
-        """Ensure reauth/reconfigure credentials belong to the same account."""
-        unique_id = metadata.get("account_id") or username.lower()
-        await self.async_set_unique_id(unique_id)
-        self._abort_if_unique_id_mismatch(reason="wrong_account")
+        return metadata, client.refresh_token, {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -143,9 +117,7 @@ class BuildingLinkConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-ar
 
                 return self.async_create_entry(
                     title=_build_entry_title(username, metadata),
-                    data=_build_entry_data(
-                        username, password, device_id, metadata, refresh_token
-                    ),
+                    data=_build_entry_data(username, password, device_id, refresh_token),
                 )
 
         suggested = {CONF_USERNAME: user_input.get(CONF_USERNAME, "")} if user_input else {}
@@ -178,10 +150,10 @@ class BuildingLinkConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-ar
                 username, password, device_id, step_id
             )
             if metadata is not None:
-                await self._async_verify_unique_id_match(username, metadata)
-                updates = _build_entry_data(
-                    username, password, device_id, metadata, refresh_token
-                )
+                unique_id = metadata.get("account_id") or username.lower()
+                await self.async_set_unique_id(unique_id)
+                self._abort_if_unique_id_mismatch(reason="wrong_account")
+                updates = _build_entry_data(username, password, device_id, refresh_token)
                 if update_title:
                     return self.async_update_reload_and_abort(
                         entry,
